@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Student Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-desktop: #B8DDE1;
+      --window-bg: #FFFFFF;
+      --card-bg-alt: #F4F7F6;
+      --card-bg-yellow: #FFF9E6;
+      --card-bg-red: #FFF0F0;
+      --card-bg-green: #F0FFF4;
+      --text-main: #1A1A1A;
+      --text-muted: #555555;
+      --titlebar-bg: #1A1A1A;
+      --titlebar-text: #FFFFFF;
+      --border-dark: #1A1A1A;
+      --accent-yellow: #FFBD2E;
+      --accent-red: #FF5F57;
+      --accent-green: #28CA41;
+      --accent-cyan: #3FE0D0;
+      --shadow-solid: 4px 4px 0px #1A1A1A;
+      --shadow-solid-lg: 6px 6px 0px #1A1A1A;
+      --shadow-solid-sm: 2px 2px 0px #1A1A1A;
+      --font-mono: 'Space Mono', monospace, Consolas, 'Courier New';
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      font-family: var(--font-mono);
+      color: var(--text-main);
+      background-color: var(--bg-desktop);
+    }
+
+    body {
+      min-height: 100vh;
+      overflow-x: hidden;
+      line-height: 1.5;
+      background-color: var(--bg-desktop);
+      background-image: radial-gradient(#9bc5cb 1.5px, transparent 1.5px);
+      background-size: 24px 24px;
+    }
+
+    .desktop-container {
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 40px 20px 80px;
+    }
+
+    .os-window {
+      position: relative;
+      background-color: var(--window-bg);
+      border: 2px solid var(--border-dark);
+      box-shadow: var(--shadow-solid);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .os-window:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: var(--shadow-solid-lg);
+    }
+
+    .window-titlebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 12px;
+      background-color: var(--titlebar-bg);
+      color: var(--titlebar-text);
+      border-bottom: 2px solid var(--border-dark);
+    }
+
+    .window-titlebar-left,
+    .window-controls-dots {
+      display: flex;
+      align-items: center;
+    }
+
+    .window-titlebar-left {
+      gap: 12px;
+    }
+
+    .window-controls-dots {
+      gap: 6px;
+    }
+
+    .dot {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      border: 1px solid rgba(0,0,0,0.3);
+      border-radius: 50%;
+    }
+
+    .dot-close { background-color: var(--accent-red); }
+    .dot-minimize { background-color: var(--accent-yellow); }
+    .dot-maximize { background-color: var(--accent-green); }
+
+    .window-title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+    }
+
+    .back-home {
+      padding: 4px 8px;
+      background: var(--accent-yellow);
+      color: var(--text-main);
+      border: 2px solid var(--border-dark);
+      box-shadow: var(--shadow-solid-sm);
+      font-size: 11px;
+      font-weight: 700;
+      text-decoration: none;
+      text-transform: uppercase;
+      white-space: nowrap;
+      transition: transform 220ms cubic-bezier(.34,1.45,.5,1);
+    }
+
+    .back-home:hover,
+    .portal-tab:hover {
+      transform: translateY(-2px);
+    }
+
+    .back-home:active,
+    .portal-tab:active {
+      transform: translateY(1px);
+    }
+
+    .window-body {
+      padding: 24px;
+      background-color: var(--window-bg);
+    }
+
+    .portal-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-bottom: 12px;
+      border-bottom: 2px solid var(--border-dark);
+    }
+
+    .portal-tab {
+      padding: 8px 12px;
+      background: var(--card-bg-alt);
+      color: var(--text-main);
+      border: 2px solid var(--border-dark);
+      box-shadow: var(--shadow-solid-sm);
+      font: 700 12px var(--font-mono);
+      cursor: pointer;
+      transition: transform 220ms cubic-bezier(.34,1.45,.5,1);
+    }
+
+    .portal-tab[aria-selected="true"] {
+      background: var(--accent-yellow);
+    }
+
+    .tab-panel {
+      min-height: 180px;
+      padding-top: 16px;
+    }
+
+    body.animations-disabled *,
+    body.animations-disabled *::before,
+    body.animations-disabled *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+
+    body.dark-mode {
+      --bg-desktop: #202020;
+      --window-bg: #292929;
+      --card-bg-alt: #343434;
+      --card-bg-yellow: #3d351f;
+      --card-bg-red: #3b2525;
+      --card-bg-green: #203329;
+      --text-main: #F4F4F4;
+      --text-muted: #C4C4C4;
+      --titlebar-bg: #111111;
+      background-image: radial-gradient(#3c4b4d 1.5px, transparent 1.5px);
+    }
+
+    .os-window.is-entering {
+      animation: windowEnter 700ms cubic-bezier(.34,1.45,.5,1);
+    }
+
+    @keyframes windowEnter {
+      from {
+        opacity: 0;
+        translate: 0 20px;
+      }
+      75% {
+        opacity: 1;
+        translate: 0 -3px;
+      }
+      to {
+        opacity: 1;
+        translate: 0 0;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .desktop-container {
+        padding: 20px 12px 40px;
+      }
+
+      .window-body {
+        padding: 16px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+
+      .os-window,
+      .portal-tab,
+      .back-home {
+        transition: none;
+      }
+
+      .os-window.is-entering {
+        animation: none;
+      }
+
+      .os-window:hover,
+      .portal-tab:hover,
+      .portal-tab:active,
+      .back-home:hover,
+      .back-home:active {
+        transform: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="desktop-container">
+    <article class="os-window">
+      <header class="window-titlebar">
+        <div class="window-titlebar-left">
+          <div class="window-controls-dots" aria-hidden="true">
+            <span class="dot dot-close"></span>
+            <span class="dot dot-minimize"></span>
+            <span class="dot dot-maximize"></span>
+          </div>
+          <h1 class="window-title">Student Portal</h1>
+        </div>
+        <a class="back-home" href="index.html">Back home</a>
+      </header>
+      <div class="window-body">
+        <div class="portal-tabs" role="tablist" aria-label="Student Portal tabs">
+          <button class="portal-tab" id="tab-attendance" type="button" role="tab"
+            aria-selected="true" aria-controls="panel-attendance">Attendance</button>
+          <button class="portal-tab" id="tab-marks" type="button" role="tab"
+            aria-selected="false" aria-controls="panel-marks" tabindex="-1">Marks</button>
+          <button class="portal-tab" id="tab-messages" type="button" role="tab"
+            aria-selected="false" aria-controls="panel-messages" tabindex="-1">Messages</button>
+          <button class="portal-tab" id="tab-comeback-plan" type="button" role="tab"
+            aria-selected="false" aria-controls="panel-comeback-plan" tabindex="-1">Comeback Plan</button>
+        </div>
+        <section class="tab-panel" id="panel-attendance" role="tabpanel"
+          aria-labelledby="tab-attendance"></section>
+        <section class="tab-panel" id="panel-marks" role="tabpanel"
+          aria-labelledby="tab-marks" hidden></section>
+        <section class="tab-panel" id="panel-messages" role="tabpanel"
+          aria-labelledby="tab-messages" hidden></section>
+        <section class="tab-panel" id="panel-comeback-plan" role="tabpanel"
+          aria-labelledby="tab-comeback-plan" hidden></section>
+      </div>
+    </article>
+  </main>
+  <script>
+    function readDisplayPreference(key, defaultValue) {
+      try {
+        const value = localStorage.getItem(key);
+        return value === null ? defaultValue : value === 'true';
+      } catch (error) {
+        console.warn('Unable to read display preference:', error);
+        return defaultValue;
+      }
+    }
+
+    const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const animationsEnabled = readDisplayPreference('saarthi-animations', true) &&
+      !reducedMotionQuery.matches;
+    document.body.classList.toggle('animations-disabled', !animationsEnabled);
+    document.body.classList.toggle(
+      'dark-mode',
+      readDisplayPreference('saarthi-dark-mode', false)
+    );
+
+    if (animationsEnabled && 'IntersectionObserver' in window) {
+      const windowElement = document.querySelector('.os-window');
+      const windowObserver = new IntersectionObserver(entries => {
+        entries.forEach(entry => {
+          if (!entry.isIntersecting) return;
+          const element = entry.target;
+          element.classList.add('is-entering');
+          element.addEventListener('animationend', event => {
+            if (event.target === element) element.classList.remove('is-entering');
+          }, { once: true });
+          windowObserver.unobserve(element);
+        });
+      }, { threshold: 0.12 });
+      windowObserver.observe(windowElement);
+    }
+
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+    function selectTab(tab) {
+      tabs.forEach(item => {
+        const selected = item === tab;
+        item.setAttribute('aria-selected', String(selected));
+        item.tabIndex = selected ? 0 : -1;
+      });
+      panels.forEach(panel => {
+        panel.hidden = panel.id !== tab.getAttribute('aria-controls');
+      });
+    }
+
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', event => {
+        let nextIndex = index;
+        if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+        if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+        if (nextIndex !== index) {
+          event.preventDefault();
+          tabs[nextIndex].focus();
+          selectTab(tabs[nextIndex]);
+        }
+      });
+    });
+  </script>
+</body>
+</html>

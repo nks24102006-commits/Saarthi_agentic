@@ -1,0 +1,11 @@
+streamlit
+google-genai
+pandas==3.0.2
+numpy==2.4.4
+scikit-learn==1.9.0
+matplotlib
+fpdf
+chardet
+openpyxl
+xlrd
+odfpy
