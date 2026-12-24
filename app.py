@@ -165,7 +165,88 @@ def authenticate_teacher(email, password):
             raise TeacherLoginError("Firestore denied teacher verification. Check Firestore access rules.") from None
         raise TeacherLoginError("Could not verify teacher access. Please try again.") from None
 
-    return teacher_uid
+    return {"uid": teacher_uid, "id_token": id_token}
+
+
+def firestore_encode(value):
+    if value is None:
+        return {"nullValue": None}
+    if isinstance(value, dict):
+        return {"mapValue": {"fields": {key: firestore_encode(item) for key, item in value.items()}}}
+    if isinstance(value, (list, tuple)):
+        return {"arrayValue": {"values": [firestore_encode(item) for item in value]}}
+    if isinstance(value, (bool, np.bool_)):
+        return {"booleanValue": bool(value)}
+    if isinstance(value, (int, np.integer)):
+        return {"integerValue": str(int(value))}
+    if isinstance(value, (float, np.floating)):
+        return {"doubleValue": float(value)} if np.isfinite(value) else {"nullValue": None}
+    try:
+        if pd.isna(value):
+            return {"nullValue": None}
+    except (TypeError, ValueError):
+        pass
+    return {"stringValue": str(value)}
+
+
+def firestore_decode(value):
+    if "stringValue" in value:
+        return value["stringValue"]
+    if "integerValue" in value:
+        return int(value["integerValue"])
+    if "doubleValue" in value:
+        return float(value["doubleValue"])
+    if "booleanValue" in value:
+        return value["booleanValue"]
+    if "nullValue" in value:
+        return None
+    if "timestampValue" in value:
+        return value["timestampValue"]
+    if "arrayValue" in value:
+        return [firestore_decode(item) for item in value["arrayValue"].get("values", [])]
+    if "mapValue" in value:
+        return {key: firestore_decode(item) for key, item in value["mapValue"].get("fields", {}).items()}
+    return None
+
+
+def get_teacher_student_record(teacher_id_token, roll_number):
+    config = read_firebase_web_config()
+    document_url = (
+        "https://firestore.googleapis.com/v1/projects/"
+        f"{urllib.parse.quote(config['projectId'], safe='')}"
+        "/databases/(default)/documents/studentRecords/"
+        f"{urllib.parse.quote(str(roll_number), safe='')}"
+    )
+    try:
+        document = firebase_rest_request(document_url, "GET", id_token=teacher_id_token)
+    except FirebaseRestError as error:
+        if error.status == 404:
+            return None
+        raise
+    return {
+        key: firestore_decode(value)
+        for key, value in document.get("fields", {}).items()
+    }
+
+
+def publish_teacher_student_record(teacher_id_token, roll_number, record):
+    config = read_firebase_web_config()
+    document_url = (
+        "https://firestore.googleapis.com/v1/projects/"
+        f"{urllib.parse.quote(config['projectId'], safe='')}"
+        "/databases/(default)/documents/studentRecords/"
+        f"{urllib.parse.quote(str(roll_number), safe='')}"
+    )
+    update_mask = urllib.parse.urlencode([
+        ("updateMask.fieldPaths", field_name) for field_name in record
+    ])
+    payload = {"fields": {key: firestore_encode(value) for key, value in record.items()}}
+    return firebase_rest_request(
+        f"{document_url}?{update_mask}",
+        "PATCH",
+        payload=payload,
+        id_token=teacher_id_token,
+    )
 
 
 def logout_teacher():
@@ -180,12 +261,15 @@ def logout_teacher():
         "scoring_stats",
     }
     for key in list(st.session_state.keys()):
-        if key in upload_state_keys or key.startswith(("top_uploader_", "class_sel_")):
+        if key in upload_state_keys or key.startswith((
+            "top_uploader_", "class_sel_", "teacher_subject_marks_", "teacher_attendance_exception_"
+        )):
             st.session_state.pop(key, None)
 
     for key in (
         "teacher_authenticated",
         "teacher_uid",
+        "teacher_id_token",
         "_teacher_login_error",
         "_teacher_login_password",
         "_clear_teacher_login_password",
@@ -288,12 +372,13 @@ if not st.session_state.get("teacher_authenticated", False):
     if login_submitted:
         st.session_state["_clear_teacher_login_password"] = True
         try:
-            teacher_uid = authenticate_teacher(teacher_email, teacher_password)
+            teacher_auth = authenticate_teacher(teacher_email, teacher_password)
         except TeacherLoginError as error:
             st.session_state["_teacher_login_error"] = str(error)
         else:
             st.session_state["teacher_authenticated"] = True
-            st.session_state["teacher_uid"] = teacher_uid
+            st.session_state["teacher_uid"] = teacher_auth["uid"]
+            st.session_state["teacher_id_token"] = teacher_auth["id_token"]
             st.session_state.pop("_teacher_login_error", None)
         st.rerun()
 
@@ -699,7 +784,11 @@ st.markdown("""
 # MODEL ARTIFACT LOADING
 # =====================================================================
 def find_file(possible_names):
+    base_dir = os.path.dirname(os.path.abspath(__file__))
     for name in possible_names:
+        candidate = os.path.join(base_dir, name)
+        if os.path.exists(candidate):
+            return candidate
         if os.path.exists(name):
             return name
     return None
@@ -758,7 +847,7 @@ if 'scoring_stats' not in st.session_state:
 # =====================================================================
 EXPECTED_COLUMNS = [
     'Name', 'Roll Number', 'Department', 'Year', 'Semester',
-    'Attendance %', 'CGPA', 'Backlogs', 'Student Category', 'Consent'
+    'Attendance %', 'CGPA', 'Backlogs', 'Student Category', 'Student Email', 'Consent'
 ]
 
 SYNONYMS = {
@@ -771,6 +860,7 @@ SYNONYMS = {
     'CGPA': ['current cgpa / latest semester percentage', 'latest semester percentage', 'current cgpa', 'cgpa / latest semester percentage', 'cgpa', 'gpa', 'sgpa', 'cumulative gpa', 'grade point average', 'pointer', 'marks avg', 'grade'],
     'Backlogs': ['backlogs', 'backlog', 'kt', 'atkt', 'active backlogs', 'number of backlogs', 'failed subjects', 'arrears', 'standing backlogs', 'kts', 'number of active backlogs'],
     'Student Category': ['student category', 'category', 'quota', 'admission category', 'student type', 'caste category', 'reservation category', 'category type'],
+    'Student Email': ['student email', 'email', 'email address', 'student email address', 'firebase email'],
     'Consent': ['consent', 'student consent', 'data consent', 'agreed', 'consent given', 'approval', 'permission'],
     'Class': ['class', 'division', 'div', 'current class', 'section']
 }
@@ -1046,9 +1136,9 @@ def normalize_student_category(category):
 def is_attendance_exempt_category(category):
     return normalize_student_category(category) in {"Intern/Working", "Sports Representative"}
 
-def calculate_student_risk(attendance_percent, cgpa, backlogs, student_category):
+def calculate_student_risk(attendance_percent, cgpa, backlogs, student_category, approved_attendance_exception=False):
     """Return a transparent 0-100 risk index, exempting approved duty categories from attendance penalties."""
-    attendance_exempt = is_attendance_exempt_category(student_category)
+    attendance_exempt = bool(approved_attendance_exception) or is_attendance_exempt_category(student_category)
     factors = {
         "backlogs": min(max(float(backlogs), 0.0), 3.0) * 20.0,
         "cgpa": min(max(7.5 - float(cgpa), 0.0) * 6.0, 30.0),
@@ -1088,6 +1178,14 @@ def process_uploaded_cohort(raw_df, col_mapping):
     # Name
     name_col = col_mapping.get('Name')
     df['name'] = df[name_col].astype(str).str.strip() if name_col and name_col in df.columns else df['student_id']
+
+    # Student Email links a signed-in student to their own published record.
+    email_col = col_mapping.get('Student Email')
+    if email_col and email_col in df.columns:
+        student_email = df[email_col].fillna('').astype(str).str.strip().str.lower()
+        df['student_email'] = student_email.where(student_email.ne('nan'), '')
+    else:
+        df['student_email'] = ''
 
     # Class (Extra field: e.g. TYDS, SYCS, TYIT)
     class_col = col_mapping.get('Class')
@@ -1320,7 +1418,7 @@ def render_empty_state_card(window_name: str = "profile_query.exe"):
 <div style="background-color: #A2BDC8; border: 4px solid #000000; border-radius: 4px; box-shadow: 6px 6px 0px #000000; padding: 34px 24px 34px 24px; text-align: center; margin-top: 6px; margin-bottom: 24px;">
 <h1 style="font-family: 'Oswald', 'Space Grotesk', sans-serif; font-size: 2.35rem; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: #000000; margin: 0 0 14px 0; line-height: 1.1;">NO DATASET UPLOADED YET</h1>
 <p style="font-family: 'Oswald', 'Space Grotesk', sans-serif; font-size: 0.96rem; font-weight: 600; color: #000000; max-width: 640px; margin: 0 auto; line-height: 1.38; letter-spacing: 0.2px; text-align: center;">
-Use the CSV Upload button above to load a student dataset. (Expected columns: Name, Roll Number, Department, Year, Semester, Attendance %, CGPA, Backlogs, Student Category, Consent).
+Use the CSV Upload button above to load a student dataset. (Expected columns: Name, Roll Number, Student Email, Department, Year, Semester, Attendance %, CGPA, Backlogs, Student Category, Consent).
 </p>
 </div>
 """).strip())
@@ -1345,12 +1443,14 @@ def get_risk_badge_html(risk_level):
     else:
         return '<span class="badge-invalid">⚠ UNSCORED</span>'
 
-def calculate_top_factors_and_intervention(student_row):
+def calculate_top_factors_and_intervention(student_row, approved_attendance_exception=False):
     att = student_row.get('attendance_percent', np.nan)
     cgpa = student_row.get('cgpa', np.nan)
     bk = student_row.get('backlogs', np.nan)
     category = student_row.get('student_category', 'Regular')
-    _, risk_level, factors, attendance_exempt = calculate_student_risk(att, cgpa, bk, category)
+    _, risk_level, factors, attendance_exempt = calculate_student_risk(
+        att, cgpa, bk, category, approved_attendance_exception
+    )
     top_factors = sorted(
         (factor for factor, points in factors.items() if points > 0),
         key=factors.get,
@@ -1374,8 +1474,8 @@ def calculate_top_factors_and_intervention(student_row):
 
     if attendance_exempt and pd.notna(att) and att < 75:
         explanation += (
-            " Attendance is not counted against this student because their category "
-            "is eligible for college-approved attendance accommodation."
+            " Attendance is not counted against this student because an approved "
+            "sports/medical leave exception applies."
         )
 
     top_factor = top_factors[0] if top_factors else "None"
@@ -1829,8 +1929,14 @@ elif "Action Agent" in page:
         render_empty_state_card("action_agent.exe")
     else:
         render_page_top_bar("action_agent.exe", "action_agent", full_df)
-        from saarthi_agent import render
-        render(df)
+        try:
+            import importlib
+            import saarthi_agent
+            importlib.reload(saarthi_agent)
+            saarthi_agent.render(df)
+        except Exception as agent_err:
+            st.error(f"Action Agent failed to load: {agent_err}")
+            st.exception(agent_err)
 
 # =====================================================================
 # PAGE 3: STUDENT RISK DIRECTORY
@@ -1917,10 +2023,21 @@ elif "Individual Student Profile" in page:
             st.markdown("<h1 class='brutalist-title' style='margin-bottom:4px;'>INDIVIDUAL STUDENT PROFILE</h1>", unsafe_allow_html=True)
             st.markdown("<p style='font-size: 0.85rem; font-family:\"Space Mono\", monospace; color: #555555; font-weight: 600; margin-bottom: 16px;'>DEEP-DIVE DIAGNOSIS & INTERVENTION PROTOCOL</p>", unsafe_allow_html=True)
 
-            student_options = sorted([str(n) for n in df['name'].unique()])
-            sel_student_name = st.selectbox("SELECT STUDENT NAME", student_options)
+            student_lookup = (
+                df.assign(student_id=df['student_id'].astype(str))
+                .drop_duplicates('student_id')
+                .set_index('student_id')['name']
+                .astype(str)
+                .to_dict()
+            )
+            student_options = sorted(student_lookup)
+            sel_student_id = st.selectbox(
+                "SELECT STUDENT",
+                student_options,
+                format_func=lambda roll: f"{student_lookup[roll]} · {roll}",
+            )
 
-        student = df[df['name'] == sel_student_name].iloc[0]
+        student = df[df['student_id'].astype(str) == sel_student_id].iloc[0]
         has_risk = pd.notna(student.get('risk_score')) and student.get('predicted_risk') != "UNSCORED"
 
         if has_risk:
@@ -1989,6 +2106,274 @@ elif "Individual Student Profile" in page:
                 show_html(render_stat_card("BACKLOGS", bk_val, variant="orange", card_class="academic-metric-card"))
             with m4:
                 show_html(render_stat_card("CATEGORY", cat_val, variant="dark", card_class=category_card_class))
+
+        with st.container(border=True):
+            render_window_header("teacher_managed_marks.exe", "TEACHER_WRITE_ONLY")
+            st.markdown("<h3 class='brutalist-title'>STUDENT PORTAL RECORD</h3>", unsafe_allow_html=True)
+            st.caption("Students can view this record after signing in. Only authenticated teachers can publish changes.")
+
+            roll_number = str(student.get('student_id', '')).strip()
+            student_email = str(student.get('student_email', '')).strip().lower()
+            email_is_present = student_email not in {'', 'nan', 'none'}
+            consent_is_mapped = bool(st.session_state.get('column_mapping', {}).get('Consent'))
+            editor_key = f"teacher_subject_marks_{roll_number}"
+            exception_key = f"teacher_attendance_exception_{roll_number}"
+            editor_load_error = False
+
+            if not st.session_state.get('column_mapping', {}).get('Roll Number'):
+                st.error("Map the actual Roll Number column before publishing student records.")
+            elif roll_number.lower() in {'', 'nan', 'none'}:
+                st.error("Enter a real roll number for this student before publishing.")
+            elif not email_is_present:
+                st.error("Add a Student Email column and map it before publishing.")
+            elif not consent_is_mapped:
+                st.error("Map the Consent column. Only students who opted in are included in the student portal.")
+            else:
+                same_roll = full_df['student_id'].astype(str).str.strip().eq(roll_number)
+                same_email = full_df['student_email'].astype(str).str.lower().eq(student_email)
+                if int(same_roll.sum()) != 1:
+                    st.error("This roll number is not unique in the uploaded cohort. Fix the source data before publishing.")
+                elif int(same_email.sum()) != 1:
+                    st.error("This email is not unique in the uploaded cohort. Fix the source data before publishing.")
+                else:
+                    if editor_key not in st.session_state:
+                        try:
+                            saved_record = get_teacher_student_record(
+                                st.session_state.get('teacher_id_token', ''),
+                                roll_number,
+                            )
+                        except FirebaseRestError as error:
+                            st.error(f"Could not load the saved student record from Firestore ({error.code or 'network error'}). Sign in again or check Firestore rules.")
+                            editor_load_error = True
+                        else:
+                            saved_email = str((saved_record or {}).get('studentEmail', '')).strip().lower()
+                            if saved_email and saved_email != student_email:
+                                st.error("This roll number is already linked to a different student email. Ask an administrator to resolve the link.")
+                                editor_load_error = True
+                            else:
+                                st.session_state[exception_key] = bool(
+                                    (saved_record or {}).get(
+                                        'attendanceExempt',
+                                        is_attendance_exempt_category(student.get('student_category', '')),
+                                    )
+                                )
+                                existing_subjects = (saved_record or {}).get('subjects', [])
+                                if not isinstance(existing_subjects, list) or not all(isinstance(item, dict) for item in existing_subjects):
+                                    st.error("The saved subject list is invalid. No changes were loaded.")
+                                    editor_load_error = True
+                                else:
+                                    editor_rows = [{
+                                        "Subject": item.get("name", ""),
+                                        "Marks (%)": item.get("marksPercent"),
+                                        "Attendance (%)": item.get("attendancePercent"),
+                                        "Lectures Attended": item.get("lecturesAttended"),
+                                        "Lectures Held": item.get("lecturesHeld"),
+                                    } for item in existing_subjects]
+                                    st.session_state[editor_key] = pd.DataFrame(
+                                        editor_rows,
+                                        columns=["Subject", "Marks (%)", "Attendance (%)", "Lectures Attended", "Lectures Held"],
+                                    )
+
+                    if not editor_load_error:
+                        approved_attendance_exception = st.checkbox(
+                            "Approved sports / medical leave exception",
+                            key=exception_key,
+                            help="Teacher-managed exception; it prevents low-attendance warnings when an approved accommodation applies.",
+                        )
+                        edited_subjects = st.data_editor(
+                            st.session_state[editor_key],
+                            num_rows="dynamic",
+                            use_container_width=True,
+                            hide_index=True,
+                            key=f"{editor_key}_grid",
+                            column_config={
+                                "Subject": st.column_config.TextColumn(required=False),
+                                "Marks (%)": st.column_config.NumberColumn(min_value=0, max_value=100, step=0.1),
+                                "Attendance (%)": st.column_config.NumberColumn(min_value=0, max_value=100, step=0.1),
+                                "Lectures Attended": st.column_config.NumberColumn(min_value=0, step=1),
+                                "Lectures Held": st.column_config.NumberColumn(min_value=0, step=1),
+                            },
+                        )
+                        if st.button("PUBLISH STUDENT RECORD", type="primary", key=f"publish_student_{roll_number}"):
+                            subject_rows = []
+                            subject_names = set()
+                            validation_error = None
+                            for _, subject_row in edited_subjects.iterrows():
+                                subject_name = str(subject_row.get("Subject", "") or "").strip()
+                                raw_marks = subject_row.get("Marks (%)")
+                                raw_attendance = subject_row.get("Attendance (%)")
+                                raw_attended = subject_row.get("Lectures Attended")
+                                raw_held = subject_row.get("Lectures Held")
+                                values = [subject_name, raw_marks, raw_attendance, raw_attended, raw_held]
+                                if all(value is None or (isinstance(value, str) and not value.strip()) or pd.isna(value) for value in values):
+                                    continue
+                                marks = pd.to_numeric(raw_marks, errors="coerce")
+                                attendance = pd.to_numeric(raw_attendance, errors="coerce")
+                                attended = pd.to_numeric(raw_attended, errors="coerce")
+                                held = pd.to_numeric(raw_held, errors="coerce")
+                                if not subject_name or pd.isna(marks) or marks < 0 or marks > 100:
+                                    validation_error = "Each subject needs a name and marks between 0 and 100."
+                                    break
+                                if subject_name.casefold() in subject_names:
+                                    validation_error = "Subject names must be unique for this student."
+                                    break
+                                subject_names.add(subject_name.casefold())
+                                counts_provided = not pd.isna(attended) or not pd.isna(held)
+                                if counts_provided:
+                                    if pd.isna(attended) or pd.isna(held) or attended < 0 or held <= 0 or attended > held or not float(attended).is_integer() or not float(held).is_integer():
+                                        validation_error = "Enter valid whole-number lecture counts for both attended and held."
+                                        break
+                                    calculated_attendance = float(attended) / float(held) * 100
+                                    if not pd.isna(attendance) and abs(float(attendance) - calculated_attendance) > 0.1:
+                                        validation_error = "Subject attendance percentage must match the lecture counts."
+                                        break
+                                    attendance = calculated_attendance
+                                if not pd.isna(attendance) and (attendance < 0 or attendance > 100):
+                                    validation_error = "Attendance must be between 0 and 100."
+                                    break
+                                subject_rows.append({
+                                    "name": subject_name,
+                                    "marksPercent": float(marks),
+                                    "attendancePercent": None if pd.isna(attendance) else float(attendance),
+                                    "lecturesAttended": None if pd.isna(attended) else int(attended),
+                                    "lecturesHeld": None if pd.isna(held) else int(held),
+                                })
+
+                            if validation_error:
+                                st.error(validation_error)
+                            elif not has_risk:
+                                st.error("Attendance, CGPA, and backlog values must be valid before publishing a risk status.")
+                            else:
+                                risk_score, risk_level, _, attendance_exempt = calculate_student_risk(
+                                    student.get('attendance_percent'),
+                                    student.get('cgpa'),
+                                    student.get('backlogs'),
+                                    student.get('student_category', ''),
+                                    approved_attendance_exception,
+                                )
+                                risk_explanation, _ = calculate_top_factors_and_intervention(
+                                    student,
+                                    approved_attendance_exception,
+                                )
+                                student_record = {
+                                    "rollNumber": roll_number,
+                                    "studentEmail": student_email,
+                                    "name": str(student.get('name', '')).strip(),
+                                    "department": str(student.get('department', '')).strip(),
+                                    "className": str(student.get('class_name', '')).strip(),
+                                    "year": None if pd.isna(student.get('year')) else float(student.get('year')),
+                                    "semester": str(student.get('semester', '')).strip(),
+                                    "attendancePercent": None if pd.isna(student.get('attendance_percent')) else float(student.get('attendance_percent')),
+                                    "cgpa": None if pd.isna(student.get('cgpa')) else float(student.get('cgpa')),
+                                    "backlogs": None if pd.isna(student.get('backlogs')) else float(student.get('backlogs')),
+                                    "backlogsDisplay": str(student.get('backlogs_display', '')),
+                                    "studentCategory": str(student.get('student_category', '')),
+                                    "attendanceExempt": attendance_exempt,
+                                    "predictedRisk": risk_level,
+                                    "riskScore": risk_score,
+                                    "riskExplanation": risk_explanation,
+                                    "subjects": subject_rows,
+                                    "updatedAt": pd.Timestamp.now(tz="UTC").isoformat(),
+                                }
+                                try:
+                                    current_record = get_teacher_student_record(
+                                        st.session_state.get('teacher_id_token', ''),
+                                        roll_number,
+                                    )
+                                except FirebaseRestError as error:
+                                    st.error(f"Could not confirm the linked student email ({error.code or 'network error'}). Nothing was published.")
+                                else:
+                                    current_email = str((current_record or {}).get('studentEmail', '')).strip().lower()
+                                    if current_email and current_email != student_email:
+                                        st.error("This roll number is already linked to a different student email. Ask an administrator to resolve the link.")
+                                    else:
+                                        try:
+                                            publish_teacher_student_record(
+                                                st.session_state.get('teacher_id_token', ''),
+                                                roll_number,
+                                                student_record,
+                                            )
+                                        except FirebaseRestError as error:
+                                            st.error(f"Could not publish the record to Firestore ({error.code or 'network error'}). Check teacher access and Firestore rules.")
+                                        else:
+                                            st.session_state[editor_key] = edited_subjects
+                                            st.success("Teacher record published. The student can now sign in to view it.")
+
+                        # ---- DAILY ATTENDANCE MARKING (PRESENT / ABSENT / EXCUSED) ----
+                        st.markdown("<hr style='border:1.5px solid #1A1A1A; margin:18px 0 12px;'>", unsafe_allow_html=True)
+                        st.markdown("<h4 class='brutalist-title' style='margin:0 0 4px;'>MARK DAILY ATTENDANCE</h4>", unsafe_allow_html=True)
+                        st.caption("Mark Present / Absent / Excused for today. It immediately appears in the student's Attendance tab.")
+
+                        att_col1, att_col2, att_col3 = st.columns([1.2, 1.2, 1.6])
+                        with att_col1:
+                            att_date = st.date_input(
+                                "Date",
+                                value=pd.Timestamp.now(tz="Asia/Kolkata").date(),
+                                key=f"daily_att_date_{roll_number}",
+                            )
+                        with att_col2:
+                            att_status = st.selectbox(
+                                "Status",
+                                options=["PRESENT", "ABSENT", "EXCUSED"],
+                                key=f"daily_att_status_{roll_number}",
+                            )
+                        with att_col3:
+                            att_note = st.text_input(
+                                "Subject / Note (optional)",
+                                placeholder="e.g., Overall or Data Mining lecture",
+                                key=f"daily_att_note_{roll_number}",
+                            )
+
+                        if st.button("SAVE TODAY'S ATTENDANCE", key=f"save_daily_att_{roll_number}"):
+                            att_date_str = att_date.isoformat()
+                            marked_at = pd.Timestamp.now(tz="UTC").isoformat()
+                            clean_note = str(att_note or "").strip()[:160]
+                            today_entry = {
+                                "date": att_date_str,
+                                "status": att_status,
+                                "subject": "Overall",
+                                "note": clean_note,
+                                "markedAt": marked_at,
+                            }
+                            try:
+                                existing_doc = get_teacher_student_record(
+                                    st.session_state.get('teacher_id_token', ''),
+                                    roll_number,
+                                )
+                            except FirebaseRestError as error:
+                                st.error(f"Could not read existing record from Firestore ({error.code or 'network error'}).")
+                            else:
+                                existing_email = str((existing_doc or {}).get('studentEmail', '')).strip().lower()
+                                if existing_email and existing_email != student_email:
+                                    st.error("This roll number is already linked to a different student email.")
+                                else:
+                                    existing_log = (existing_doc or {}).get('attendanceLog', [])
+                                    if not isinstance(existing_log, list):
+                                        existing_log = []
+                                    updated_log = [
+                                        item for item in existing_log
+                                        if isinstance(item, dict) and str(item.get('date', '')) != att_date_str
+                                    ]
+                                    updated_log.insert(0, today_entry)
+                                    updated_log = updated_log[:90]
+                                    attendance_patch = {
+                                        "rollNumber": roll_number,
+                                        "studentEmail": student_email,
+                                        "name": str(student.get('name', '')).strip(),
+                                        "attendanceToday": today_entry,
+                                        "attendanceLog": updated_log,
+                                        "updatedAt": marked_at,
+                                    }
+                                    try:
+                                        publish_teacher_student_record(
+                                            st.session_state.get('teacher_id_token', ''),
+                                            roll_number,
+                                            attendance_patch,
+                                        )
+                                    except FirebaseRestError as error:
+                                        st.error(f"Could not save attendance to Firestore ({error.code or 'network error'}). Check Firestore rules.")
+                                    else:
+                                        st.success(f"Marked {student.get('name', roll_number)} as {att_status} for {att_date_str}. Synced to student portal!")
 
 
 # =====================================================================
